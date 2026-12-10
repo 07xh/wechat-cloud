@@ -248,7 +248,7 @@ test("health and metadata endpoints expose only implemented features", async () 
   assert.equal(body.service, "wechat-cloud");
   assert.equal(response.headers.get("cache-control"), "no-store");
   const meta = await call("/v1/meta");
-  assert.deepEqual(meta.body.features, ["one-time-device-pairing", "device-management", "sync-metadata", "audit-events"]);
+  assert.deepEqual(meta.body.features, ["one-time-device-pairing", "device-management", "sync-metadata", "remote-control-policy", "audit-events"]);
 });
 
 test("CORS rejects unapproved origins and reflects only approved origins", async () => {
