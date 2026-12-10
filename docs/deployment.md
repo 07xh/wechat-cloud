@@ -1,15 +1,15 @@
 # Cloudflare deployment
 
-The isolated test environment uses Worker \`wechat-cloud-dev\` and D1 database \`wechat-cloud-dev\` in APAC. Wrangler binds D1 as \`DB\` only in the \`dev\` environment. No production database is used.
+The isolated test environment uses Worker `wechat-cloud-dev` and D1 database `wechat-cloud-dev` in APAC. Wrangler binds D1 as `DB` only in the `dev` environment. No production database is used.
 
 ## Current isolated test deployment
 
-- Worker: \`wechat-cloud-dev\`
-- Public endpoint: \`https://wechat-cloud-dev.3267597860.workers.dev\`
-- D1 database: \`wechat-cloud-dev\` (APAC)
-- D1 binding: \`DB\`
+- Worker: `wechat-cloud-dev`
+- Public endpoint: `https://wechat-cloud-dev.3267597860.workers.dev`
+- D1 database: `wechat-cloud-dev` (APAC)
+- D1 binding: `DB`
 - Workers.dev: enabled; Preview URLs: disabled
-- Secret \`ADMIN_API_TOKEN\`: not configured yet. Admin routes intentionally fail closed until it is provisioned.
+- Secret `ADMIN_API_TOKEN`: not configured yet. Admin routes intentionally fail closed until it is provisioned.
 
 No WeChat content is uploaded by the current release.
 
@@ -23,31 +23,31 @@ No WeChat content is uploaded by the current release.
 
 Apply pending migrations to the remote test database:
 
-\`\`\`bash
+```bash
 npx wrangler@4 d1 migrations apply wechat-cloud-dev --remote --env dev
-\`\`\`
+```
 
 ## Configure the administrator credential
 
 Generate a high-entropy value locally and configure it as a Cloudflare Worker Secret. Do not paste it into chat or commit it.
 
-\`\`\`bash
+```bash
 npx wrangler@4 secret put ADMIN_API_TOKEN --env dev
-\`\`\`
+```
 
 The administrator credential is separate from all device tokens. Rotate it if it is exposed.
 
 ## Deploy and verify
 
-\`\`\`bash
+```bash
 npm test
 npm run check
 npm run deploy:dev
-\`\`\`
+```
 
 Verify:
-- \`GET /healthz\` and \`GET /v1/meta\` return HTTP 200.
-- Admin endpoints return HTTP 503 until \`ADMIN_API_TOKEN\` is configured.
+- `GET /healthz` and `GET /v1/meta` return HTTP 200.
+- Admin endpoints return HTTP 503 until `ADMIN_API_TOKEN` is configured.
 - An administrator can create a pairing code.
 - The code can be used once and only once.
 - A revoked or expired code cannot enroll a device.
