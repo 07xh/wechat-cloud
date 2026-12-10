@@ -2,7 +2,7 @@ import { ControlError, listControls, saveControl, pollControl, reportControl } f
 
 const encoder = new TextEncoder();
 const MAX_JSON_BYTES = 8 * 1024;
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const DEFAULT_PAIRING_MINUTES = 10;
 const MAX_PAIRING_MINUTES = 30;
 
