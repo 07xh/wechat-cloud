@@ -16,8 +16,8 @@ This repository owns its runtime, D1 schema, credentials, API contract, deployme
 
 ### Device enrollment
 
-1. The owner configures a high-entropy \`ENROLLMENT_SECRET\` as a Cloudflare Secret.
-2. The local client sends it in the Authorization bearer header to \`POST /v1/devices/enroll\`.
+1. The owner configures a high-entropy `ENROLLMENT_SECRET` as a Cloudflare Secret.
+2. The local client sends it in the Authorization bearer header to `POST /v1/devices/enroll`.
 3. The Worker creates a device UUID and a cryptographically random device token.
 4. Only the SHA-256 token digest is stored in D1.
 5. The raw device token is returned once. The client must store it in the operating system's protected credential store.
@@ -25,7 +25,7 @@ This repository owns its runtime, D1 schema, credentials, API contract, deployme
 
 ### Administrator
 
-The owner configures a separate high-entropy \`ADMIN_API_TOKEN\`. It must never be reused as an enrollment secret or device token. The P1 admin API can list devices, inspect audit metadata, and revoke devices; it cannot read WeChat content.
+The owner configures a separate high-entropy `ADMIN_API_TOKEN`. It must never be reused as an enrollment secret or device token. The P1 admin API can list devices, inspect audit metadata, and revoke devices; it cannot read WeChat content.
 
 ## Data minimization
 
@@ -44,6 +44,6 @@ A later sync feature must:
 - No wildcard CORS.
 - No credentials in source control.
 - No secret values in responses or logs.
-- Responses use \`Cache-Control: no-store\`.
+- Responses use `Cache-Control: no-store`.
 - Audit records contain action metadata, never message content.
 - No send-message, auto-reply, bulk messaging, or client impersonation features.
