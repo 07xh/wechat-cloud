@@ -356,6 +356,20 @@ test("invalid input, legacy enrollment, and unknown routes fail closed", async (
   assert.equal(unknown.response.status, 404);
 });
 
+test("sync API rejects message payloads and unknown fields", async () => {
+  const env = makeEnv();
+  const created = await createPairing(env);
+  const paired = await pair(env, created.body.pairingCode);
+  const result = await call("/v1/devices/me/sync-runs", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + paired.body.deviceToken, "Content-Type": "application/json" },
+    body: JSON.stringify({ clientVersion: "0.1.0", messages: [{ text: "must not be accepted" }] }),
+  }, env);
+  assert.equal(result.response.status, 400);
+  assert.equal(result.body.error.code, "unexpected_fields");
+  assert.equal(env.DB.syncRuns.size, 0);
+});
+
 test("missing storage fails closed", async () => {
   const env = makeEnv({ DB: null });
   const result = await call("/v1/devices/pair", {
