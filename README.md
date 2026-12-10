@@ -15,13 +15,13 @@
 
 ## 架构
 
-\`\`\`text
+```text
 Windows 本地读取器
       │ HTTPS + 独立设备令牌
       ▼
 Cloudflare Worker（wechat-cloud）
       └── D1：设备、授权状态与审计元数据
-\`\`\`
+```
 
 ## 安全边界
 
@@ -37,20 +37,20 @@ Cloudflare Worker（wechat-cloud）
 
 要求 Node.js 22 或更高版本。
 
-\`\`\`bash
+```bash
 npm test
 npm run check
 npm run dev
-\`\`\`
+```
 
 Cloudflare 资源绑定和测试环境部署步骤见 [docs/deployment.md](docs/deployment.md)。D1 测试数据库创建并绑定前，设备 API 不会启用。
 
 ## 仓库结构
 
-- \`src/index.js\`：Worker 路由与 API。
-- \`migrations/\`：D1 数据库迁移。
-- \`tests/\`：不使用真实微信数据或真实凭据的自动化测试。
-- \`docs/\`：架构、API、安全和部署说明。
+- `src/index.js`：Worker 路由与 API。
+- `migrations/`：D1 数据库迁移。
+- `tests/`：不使用真实微信数据或真实凭据的自动化测试。
+- `docs/`：架构、API、安全和部署说明。
 
 ## 阶段计划
 
