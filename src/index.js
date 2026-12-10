@@ -1,6 +1,8 @@
+import { ControlError, listControls, saveControl, pollControl, reportControl } from "./control.js";
+
 const encoder = new TextEncoder();
 const MAX_JSON_BYTES = 8 * 1024;
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const DEFAULT_PAIRING_MINUTES = 10;
 const MAX_PAIRING_MINUTES = 30;
 
@@ -72,11 +74,22 @@ export async function sha256Hex(value) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function randomSecret() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
+function base64url(bytes) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function randomSecret() {
+  return base64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+function newDeviceId() {
+  return "wxd_" + base64url(crypto.getRandomValues(new Uint8Array(18)));
+}
+
+function newDeviceToken() {
+  return "wxu_" + randomSecret();
 }
 
 async function readJson(request) {
@@ -227,8 +240,8 @@ async function pairDevice(request, env, requestId) {
   }
 
   const now = new Date().toISOString();
-  const id = crypto.randomUUID();
-  const token = randomSecret();
+  const id = newDeviceId();
+  const token = newDeviceToken();
   const codeHash = await sha256Hex(code);
   const tokenHash = await sha256Hex(token);
 
@@ -390,10 +403,37 @@ export async function handleRequest(request, env) {
     if (method === "GET" && path === "/v1/meta") {
       return json(request, env, requestId, {
         ok: true, apiVersion: "v1", service: "wechat-cloud", version: VERSION,
-        features: ["one-time-device-pairing", "device-management", "sync-metadata", "audit-events"],
+        features: ["one-time-device-pairing", "device-management", "sync-metadata", "remote-control-policy", "audit-events"],
       });
     }
     if (method === "POST" && path === "/v1/devices/pair") return await pairDevice(request, env, requestId);
+    if (method === "POST" && path === "/v1/devices/me/control") {
+      const db = dbFor(env);
+      const device = await requireDevice(request, env);
+      const body = await readJson(request);
+      if (body.op === "poll") {
+        assertOnlyKeys(body, ["op", "groups"]);
+        return json(request, env, requestId, await pollControl(db, device, body.groups));
+      }
+      if (body.op === "report") {
+        return json(request, env, requestId, await reportControl(db, device, body));
+      }
+      throw new HttpError(422, "invalid_operation", "The requested control operation is not supported.");
+    }
+    if (method === "GET" && path === "/v1/admin/controls") {
+      await requireAdmin(request, env);
+      return json(request, env, requestId, { ok: true, controls: await listControls(dbFor(env)) });
+    }
+    const controlMatch = /^\/v1\/admin\/devices\/(wxd_[A-Za-z0-9_-]{24})\/control$/.exec(path);
+    if (method === "PATCH" && controlMatch) {
+      await requireAdmin(request, env);
+      const db = dbFor(env);
+      const result = await saveControl(db, controlMatch[1], await readJson(request));
+      await audit(db, "admin", "owner", result.action, "device", controlMatch[1], {
+        revision: result.control.revision,
+      });
+      return json(request, env, requestId, { ok: true, control: result.control });
+    }
     if (path === "/v1/devices/me" && ["GET", "DELETE"].includes(method)) {
       return await deviceSelf(request, env, requestId, method);
     }
@@ -421,16 +461,17 @@ export async function handleRequest(request, env) {
     if (method === "GET" && path === "/v1/admin/sync-runs") {
       return await listSyncRuns(request, env, requestId, new URL(request.url));
     }
-    const revokeDeviceMatch = /^\/v1\/admin\/devices\/([0-9a-f-]{36})\/revoke$/i.exec(path);
+    const revokeDeviceMatch = /^\/v1\/admin\/devices\/([A-Za-z0-9_-]{1,128})\/revoke$/i.exec(path);
     if (revokeDeviceMatch && method === "POST") {
       return await revokeDevice(request, env, requestId, revokeDeviceMatch[1]);
     }
 
     throw new HttpError(404, "not_found", "The requested endpoint does not exist.");
   } catch (error) {
-    const status = error instanceof HttpError ? error.status : 500;
-    const code = error instanceof HttpError ? error.code : "internal_error";
-    const message = error instanceof HttpError ? error.message : "The request could not be completed.";
+    const knownError = error instanceof HttpError || error instanceof ControlError;
+    const status = knownError ? error.status : 500;
+    const code = knownError ? error.code : "internal_error";
+    const message = knownError ? error.message : "The request could not be completed.";
     return json(request, env, requestId, { ok: false, error: { code, message } }, status);
   }
 }
