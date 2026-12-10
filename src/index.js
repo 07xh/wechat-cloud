@@ -163,7 +163,7 @@ async function listDevices(request, env, requestId) {
   await requireAdmin(request, env);
   const result = await dbFor(env).prepare(
     "SELECT id, name, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at DESC LIMIT 100"
-  ).all();
+  ).bind().all();
   return json(request, env, requestId, { ok: true, devices: result.results || [] });
 }
 
@@ -171,7 +171,7 @@ async function listAudit(request, env, requestId) {
   await requireAdmin(request, env);
   const result = await dbFor(env).prepare(
     "SELECT id, actor_type, actor_id, action, target_type, target_id, details_json, created_at FROM audit_events ORDER BY created_at DESC LIMIT 100"
-  ).all();
+  ).bind().all();
   return json(request, env, requestId, { ok: true, events: result.results || [] });
 }
 
