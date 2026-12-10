@@ -9,15 +9,21 @@ The isolated test environment uses Worker `wechat-cloud-dev` and D1 database `we
 - D1 database: `wechat-cloud-dev` (APAC)
 - D1 binding: `DB`
 - Workers.dev: enabled; Preview URLs: disabled
-- Secret `ADMIN_API_TOKEN`: not configured yet. Admin routes intentionally fail closed until it is provisioned.
+- Worker API: `0.3.0` (uploaded through Cloudflare API; external HTTP smoke test not yet verified).
+- D1 migrations: `0001`, `0002`, and `0003` applied; tables and indexes verified.
+- Secret `ADMIN_API_TOKEN`: not configured. Admin routes intentionally fail closed until it is provisioned.
 
-No WeChat content is uploaded by the current release.
+No WeChat content is uploaded by the current release. The current D1 counts are zero devices, zero pairing codes, zero sync runs, zero control records, and zero audit events.
 
 ## Prerequisites
 
 - Node.js 22+
 - Cloudflare Workers and D1 permissions
 - Wrangler authenticated in the operator's local environment
+
+## Current API release
+
+The Worker is deployed as `wechat-cloud-dev` with `src/index.js` and `src/control.js`, and its D1 binding points to the isolated test database. The latest API version is `0.3.0`. Cloudflare API settings confirm the binding; a public HTTP smoke test has not yet been independently verified.
 
 ## Apply migrations
 
