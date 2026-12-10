@@ -237,6 +237,18 @@ test("pairing code can enroll one device once; token digest is stored", async ()
   assert.equal(env.DB.devices.size, 1);
 });
 
+test("concurrent attempts cannot consume one pairing code twice", async () => {
+  const env = makeEnv();
+  const created = await createPairing(env);
+  const attempts = await Promise.all([
+    pair(env, created.body.pairingCode, "Concurrent PC A"),
+    pair(env, created.body.pairingCode, "Concurrent PC B"),
+  ]);
+  assert.equal(attempts.filter((item) => item.response.status === 201).length, 1);
+  assert.equal(attempts.filter((item) => item.response.status === 401).length, 1);
+  assert.equal(env.DB.devices.size, 1);
+});
+
 test("revoked and expired pairing codes cannot enroll devices", async () => {
   const env = makeEnv();
   const revoked = await createPairing(env);
