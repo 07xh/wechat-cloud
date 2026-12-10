@@ -121,6 +121,13 @@ function limitFrom(url, fallback = 50) {
   return value;
 }
 
+function assertOnlyKeys(body, allowed) {
+  const unknown = Object.keys(body).filter((key) => !allowed.includes(key));
+  if (unknown.length) {
+    throw new HttpError(400, "unexpected_fields", "The request contains unsupported fields.");
+  }
+}
+
 async function audit(db, actorType, actorId, action, targetType, targetId, details = {}) {
   await db.prepare(
     "INSERT INTO audit_events (id, actor_type, actor_id, action, target_type, target_id, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -155,6 +162,7 @@ async function createPairingCode(request, env, requestId) {
   await requireAdmin(request, env);
   const db = dbFor(env);
   const body = await readJson(request);
+  assertOnlyKeys(body, ["expiresInMinutes"]);
   const minutes = body.expiresInMinutes === undefined ? DEFAULT_PAIRING_MINUTES : Number(body.expiresInMinutes);
   if (!Number.isInteger(minutes) || minutes < 5 || minutes > MAX_PAIRING_MINUTES) {
     throw new HttpError(400, "invalid_expiry", "expiresInMinutes must be an integer from 5 to 30.");
@@ -211,6 +219,7 @@ async function revokePairingCode(request, env, requestId, id) {
 async function pairDevice(request, env, requestId) {
   const db = dbFor(env);
   const body = await readJson(request);
+  assertOnlyKeys(body, ["pairingCode", "deviceName"]);
   const name = deviceName(body.deviceName);
   const code = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
   if (!/^[A-Za-z0-9_-]{43}$/.test(code)) {
@@ -283,6 +292,7 @@ async function startSyncRun(request, env, requestId) {
   const db = dbFor(env);
   const device = await requireDevice(request, env);
   const body = await readJson(request);
+  assertOnlyKeys(body, ["clientVersion"]);
   const clientVersion = body.clientVersion === undefined ? null : body.clientVersion;
   if (clientVersion !== null && (typeof clientVersion !== "string" || !/^[A-Za-z0-9._+-]{1,40}$/.test(clientVersion))) {
     throw new HttpError(400, "invalid_client_version", "clientVersion must be 1 to 40 safe version characters.");
@@ -303,6 +313,7 @@ async function finishSyncRun(request, env, requestId, runId) {
   const db = dbFor(env);
   const device = await requireDevice(request, env);
   const body = await readJson(request);
+  assertOnlyKeys(body, ["status", "errorCode"]);
   const status = body.status;
   if (!["success", "failed", "cancelled"].includes(status)) {
     throw new HttpError(400, "invalid_sync_status", "status must be success, failed, or cancelled.");
