@@ -15,13 +15,13 @@
 
 ## 架构
 
-\`\`\`text
+```text
 Windows 本地读取器
       │ HTTPS + 一次性配对码 / 独立设备令牌
       ▼
 Cloudflare Worker（wechat-cloud-dev）
       └── D1：设备、配对码摘要、同步状态与审计元数据
-\`\`\`
+```
 
 ## 安全边界
 
@@ -37,18 +37,18 @@ Cloudflare Worker（wechat-cloud-dev）
 
 要求 Node.js 22+。
 
-\`\`\`bash
+```bash
 npm test
 npm run check
 npm run dev
-\`\`\`
+```
 
 ## 仓库结构
 
-- \`src/index.js\`：Worker 路由与 API。
-- \`migrations/\`：D1 数据库迁移。
-- \`tests/\`：合成数据自动化测试。
-- \`docs/\`：API、安全与部署说明。
+- `src/index.js`：Worker 路由与 API。
+- `migrations/`：D1 数据库迁移。
+- `tests/`：合成数据自动化测试。
+- `docs/`：API、安全与部署说明。
 
 ## 阶段计划
 
