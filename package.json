@@ -1,0 +1,14 @@
+{
+  "name": "wechat-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Independent personal WeChat data service on Cloudflare Workers.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/index.js && node --check tests/worker.test.js",
+    "dev": "npx --yes wrangler@4 dev --env dev",
+    "deploy:dev": "npx --yes wrangler@4 deploy --env dev"
+  }
+}
