@@ -1,6 +1,6 @@
 # Cloudflare deployment
 
-P1 includes the Worker and migration source, but intentionally contains no real Cloudflare account ID or credentials. The isolated test environment is provisioned after code review.
+P1 includes the Worker and migration source. An isolated Cloudflare D1 test database named `wechat-cloud-dev` has been provisioned in APAC; its non-secret ID is bound only to the `dev` environment. No production database or credentials are used.
 
 ## Prerequisites
 
@@ -10,17 +10,9 @@ P1 includes the Worker and migration source, but intentionally contains no real 
 
 ## Provision the isolated test database
 
-1. Create a D1 database named `wechat-cloud-dev`.
-2. Add its returned database ID under `[[env.dev.d1_databases]]` in `wrangler.toml`:
+The test D1 database and binding are already configured in `wrangler.toml`. The initial schema has been applied and verified. For a fresh account, create the database first and replace the binding ID before continuing.
 
-```toml
-[[env.dev.d1_databases]]
-binding = "DB"
-database_name = "wechat-cloud-dev"
-database_id = "REPLACE_WITH_THE_TEST_DATABASE_ID"
-```
-
-3. Apply migrations to the remote test database:
+Apply migrations to the remote test database:
 
 ```bash
 npx wrangler@4 d1 migrations apply wechat-cloud-dev --remote --env dev
