@@ -15,6 +15,7 @@ workers_dev = true
 ENVIRONMENT = "development"
 CORS_ORIGINS = ""
 
-# D1 is intentionally not bound until the isolated test database is created.
-# Add [[env.dev.d1_databases]] with binding = "DB", database_name = "wechat-cloud-dev",
-# and the real database_id before deploying device-management endpoints.
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "wechat-cloud-dev"
+database_id = "df318c94-358b-458d-913a-81b3fdc81ef6"
