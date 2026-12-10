@@ -2,6 +2,17 @@
 
 P1 includes the Worker and migration source. An isolated Cloudflare D1 test database named `wechat-cloud-dev` has been provisioned in APAC; its non-secret ID is bound only to the `dev` environment. No production database or credentials are used.
 
+## Current isolated test deployment
+
+- Worker: `wechat-cloud-dev`
+- Public endpoint: `https://wechat-cloud-dev.3267597860.workers.dev`
+- D1 database: `wechat-cloud-dev` (APAC)
+- D1 binding: `DB`
+- Workers.dev: enabled; Preview URLs: disabled
+- Secrets: `ENROLLMENT_SECRET` and `ADMIN_API_TOKEN` are not configured yet. Protected routes intentionally fail closed until those are provisioned.
+
+The Cloudflare API confirms that the Worker upload succeeded and the D1 binding and workers.dev setting are present. An independent HTTP request to the public endpoint has not yet been verified in this session. No WeChat content has been uploaded.
+
 ## Prerequisites
 
 - Node.js 22+
