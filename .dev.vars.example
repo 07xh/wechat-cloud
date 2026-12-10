@@ -1,3 +1,2 @@
-# Local-only examples. Never put real credentials in Git.
-ENROLLMENT_SECRET=replace-with-a-random-secret-at-least-32-bytes
-ADMIN_API_TOKEN=replace-with-a-different-random-secret-at-least-32-bytes
+# Local-only example. Never put real credentials in Git.
+ADMIN_API_TOKEN=replace-with-a-random-secret-at-least-32-bytes

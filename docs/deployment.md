@@ -1,6 +1,6 @@
 # Cloudflare deployment
 
-P1 includes the Worker and migration source. An isolated Cloudflare D1 test database named `wechat-cloud-dev` has been provisioned in APAC; its non-secret ID is bound only to the `dev` environment. No production database or credentials are used.
+The isolated test environment uses Worker `wechat-cloud-dev` and D1 database `wechat-cloud-dev` in APAC. Wrangler binds D1 as `DB` only in the `dev` environment. No production database is used.
 
 ## Current isolated test deployment
 
@@ -9,9 +9,9 @@ P1 includes the Worker and migration source. An isolated Cloudflare D1 test data
 - D1 database: `wechat-cloud-dev` (APAC)
 - D1 binding: `DB`
 - Workers.dev: enabled; Preview URLs: disabled
-- Secrets: `ENROLLMENT_SECRET` and `ADMIN_API_TOKEN` are not configured yet. Protected routes intentionally fail closed until those are provisioned.
+- Secret `ADMIN_API_TOKEN`: not configured yet. Admin routes intentionally fail closed until it is provisioned.
 
-The Cloudflare API confirms that the Worker upload succeeded and the D1 binding and workers.dev setting are present. An independent HTTP request to the public endpoint has not yet been verified in this session. No WeChat content has been uploaded.
+No WeChat content is uploaded by the current release.
 
 ## Prerequisites
 
@@ -19,24 +19,23 @@ The Cloudflare API confirms that the Worker upload succeeded and the D1 binding 
 - Cloudflare Workers and D1 permissions
 - Wrangler authenticated in the operator's local environment
 
-## Provision the isolated test database
+## Apply migrations
 
-The test D1 database and binding are already configured in `wrangler.toml`. The initial schema has been applied and verified. For a fresh account, create the database first and replace the binding ID before continuing.
-
-Apply migrations to the remote test database:
+Apply pending migrations to the remote test database:
 
 ```bash
 npx wrangler@4 d1 migrations apply wechat-cloud-dev --remote --env dev
 ```
 
-## Configure secrets
+## Configure the administrator credential
 
-Generate two independent high-entropy values locally. Do not paste them into chat or commit them.
+Generate a high-entropy value locally and configure it as a Cloudflare Worker Secret. Do not paste it into chat or commit it.
 
 ```bash
-npx wrangler@4 secret put ENROLLMENT_SECRET --env dev
 npx wrangler@4 secret put ADMIN_API_TOKEN --env dev
 ```
+
+The administrator credential is separate from all device tokens. Rotate it if it is exposed.
 
 ## Deploy and verify
 
@@ -46,6 +45,14 @@ npm run check
 npm run deploy:dev
 ```
 
-Verify health and metadata return HTTP 200, enrollment fails without the enrollment secret, a test device can enroll and ping, the owner can revoke it, and the revoked token receives HTTP 401.
+Verify:
+- `GET /healthz` and `GET /v1/meta` return HTTP 200.
+- Admin endpoints return HTTP 503 until `ADMIN_API_TOKEN` is configured.
+- An administrator can create a pairing code.
+- The code can be used once and only once.
+- A revoked or expired code cannot enroll a device.
+- A device can inspect itself, ping, and report sync-run status.
+- The owner can revoke a device; its next authenticated request returns HTTP 401.
+- D1 stores code/token digests only, never raw credentials.
 
-Do not bind production data or use a real WeChat account for the first deployment test.
+Do not use a real WeChat account or upload message content for the first pairing test.
