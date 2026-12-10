@@ -1,6 +1,8 @@
 const encoder = new TextEncoder();
 const MAX_JSON_BYTES = 8 * 1024;
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
+const DEFAULT_PAIRING_MINUTES = 10;
+const MAX_PAIRING_MINUTES = 30;
 
 class HttpError extends Error {
   constructor(status, code, message) {
@@ -18,7 +20,7 @@ function responseHeaders(request, env, requestId) {
     "Referrer-Policy": "no-referrer",
     "X-Request-Id": requestId,
     "Vary": "Origin",
-    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
     "Access-Control-Max-Age": "600",
   };
@@ -39,7 +41,9 @@ function assertOrigin(request, env) {
   const origin = request.headers.get("Origin");
   if (!origin) return;
   const allowed = String(env.CORS_ORIGINS || "").split(",").map((v) => v.trim()).filter(Boolean);
-  if (!allowed.includes(origin)) throw new HttpError(403, "origin_not_allowed", "This browser origin is not allowed.");
+  if (!allowed.includes(origin)) {
+    throw new HttpError(403, "origin_not_allowed", "This browser origin is not allowed.");
+  }
 }
 
 function dbFor(env) {
@@ -68,7 +72,7 @@ export async function sha256Hex(value) {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function newDeviceToken() {
+function randomSecret() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -97,6 +101,24 @@ async function readJson(request) {
     if (error instanceof HttpError) throw error;
     throw new HttpError(400, "invalid_json", "The request body is not valid JSON.");
   }
+}
+
+function deviceName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new HttpError(400, "invalid_device_name", "deviceName must contain 1 to 80 printable characters.");
+  }
+  return name;
+}
+
+function limitFrom(url, fallback = 50) {
+  const raw = url.searchParams.get("limit");
+  if (raw === null) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    throw new HttpError(400, "invalid_limit", "limit must be an integer from 1 to 100.");
+  }
+  return value;
 }
 
 async function audit(db, actorType, actorId, action, targetType, targetId, details = {}) {
@@ -129,50 +151,182 @@ async function requireDevice(request, env) {
   return device;
 }
 
-async function enroll(request, env, requestId) {
+async function createPairingCode(request, env, requestId) {
+  await requireAdmin(request, env);
   const db = dbFor(env);
-  if (!env.ENROLLMENT_SECRET) {
-    throw new HttpError(503, "enrollment_not_configured", "Device enrollment is not configured.");
-  }
-  if (!constantTimeEqual(bearer(request), env.ENROLLMENT_SECRET)) {
-    throw new HttpError(401, "enrollment_unauthorized", "The enrollment credential is invalid.");
-  }
   const body = await readJson(request);
-  const name = typeof body.deviceName === "string" ? body.deviceName.trim() : "";
-  if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
-    throw new HttpError(400, "invalid_device_name", "deviceName must contain 1 to 80 printable characters.");
+  const minutes = body.expiresInMinutes === undefined ? DEFAULT_PAIRING_MINUTES : Number(body.expiresInMinutes);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > MAX_PAIRING_MINUTES) {
+    throw new HttpError(400, "invalid_expiry", "expiresInMinutes must be an integer from 5 to 30.");
   }
 
   const id = crypto.randomUUID();
-  const token = newDeviceToken();
-  const createdAt = new Date().toISOString();
+  const code = randomSecret();
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + minutes * 60_000).toISOString();
+
   await db.prepare(
-    "INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL)"
-  ).bind(id, name, await sha256Hex(token), createdAt, createdAt).run();
-  await audit(db, "enrollment", null, "device.enrolled", "device", id, { deviceName: name });
+    "INSERT INTO pairing_codes (id, code_hash, created_at, expires_at, created_by, consumed_at, consumed_by_device_id, revoked_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL)"
+  ).bind(id, await sha256Hex(code), createdAt, expiresAt, "owner").run();
+  await audit(db, "admin", "owner", "pairing_code.created", "pairing_code", id, { expiresAt });
 
   return json(request, env, requestId, {
     ok: true,
-    device: { id, name, createdAt },
+    pairing: { id, createdAt, expiresAt },
+    pairingCode: code,
+    tokenNotice: "This pairing code is shown once, expires automatically, and can enroll only one device.",
+  }, 201);
+}
+
+async function listPairingCodes(request, env, requestId, url) {
+  await requireAdmin(request, env);
+  const result = await dbFor(env).prepare(
+    "SELECT id, created_at, expires_at, consumed_at, revoked_at FROM pairing_codes ORDER BY created_at DESC LIMIT ?"
+  ).bind(limitFrom(url)).all();
+  const now = new Date().toISOString();
+  const codes = (result.results || []).map((row) => ({
+    ...row,
+    status: row.revoked_at ? "revoked" : row.consumed_at ? "consumed" : row.expires_at <= now ? "expired" : "active",
+  }));
+  return json(request, env, requestId, { ok: true, pairingCodes: codes });
+}
+
+async function revokePairingCode(request, env, requestId, id) {
+  await requireAdmin(request, env);
+  const db = dbFor(env);
+  const now = new Date().toISOString();
+  const result = await db.prepare(
+    "UPDATE pairing_codes SET revoked_at = ? WHERE id = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?"
+  ).bind(now, id, now).run();
+  if (!result.meta || result.meta.changes === 0) {
+    const existing = await db.prepare("SELECT id FROM pairing_codes WHERE id = ? LIMIT 1").bind(id).first();
+    if (!existing) throw new HttpError(404, "pairing_code_not_found", "The pairing code does not exist.");
+    throw new HttpError(409, "pairing_code_not_active", "The pairing code is already consumed, revoked, or expired.");
+  }
+  await audit(db, "admin", "owner", "pairing_code.revoked", "pairing_code", id);
+  return json(request, env, requestId, { ok: true, pairingCodeId: id, revokedAt: now });
+}
+
+async function pairDevice(request, env, requestId) {
+  const db = dbFor(env);
+  const body = await readJson(request);
+  const name = deviceName(body.deviceName);
+  const code = typeof body.pairingCode === "string" ? body.pairingCode.trim() : "";
+  if (!/^[A-Za-z0-9_-]{43}$/.test(code)) {
+    throw new HttpError(401, "pairing_code_invalid", "The pairing code is invalid, expired, or already used.");
+  }
+
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const token = randomSecret();
+  const codeHash = await sha256Hex(code);
+  const tokenHash = await sha256Hex(token);
+
+  // D1 batch runs these statements transactionally. The random device ID is
+  // also the consumption marker, so concurrent attempts cannot both enroll.
+  const results = await db.batch([
+    db.prepare(
+      "UPDATE pairing_codes SET consumed_at = ?, consumed_by_device_id = ? WHERE code_hash = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?"
+    ).bind(now, id, codeHash, now),
+    db.prepare(
+      "INSERT INTO devices (id, name, token_hash, created_at, last_seen_at, revoked_at) SELECT ?, ?, ?, ?, ?, NULL WHERE EXISTS (SELECT 1 FROM pairing_codes WHERE code_hash = ? AND consumed_at = ? AND consumed_by_device_id = ? AND revoked_at IS NULL AND expires_at > ?)"
+    ).bind(id, name, tokenHash, now, now, codeHash, now, id, now),
+    db.prepare(
+      "INSERT INTO audit_events (id, actor_type, actor_id, action, target_type, target_id, details_json, created_at) SELECT ?, 'device', ?, 'device.paired', 'device', ?, ?, ? WHERE EXISTS (SELECT 1 FROM devices WHERE id = ?)"
+    ).bind(crypto.randomUUID(), id, id, JSON.stringify({ deviceName: name }), now, id),
+  ]);
+
+  if (!results[0]?.meta || results[0].meta.changes !== 1 || !results[1]?.meta || results[1].meta.changes !== 1) {
+    throw new HttpError(401, "pairing_code_invalid", "The pairing code is invalid, expired, or already used.");
+  }
+
+  return json(request, env, requestId, {
+    ok: true,
+    device: { id, name, createdAt: now },
     deviceToken: token,
-    tokenNotice: "This token is shown once. Store it securely; it cannot be retrieved later.",
+    tokenNotice: "This device token is shown once. Store it in the operating system's protected credential store.",
   }, 201);
 }
 
 async function listDevices(request, env, requestId) {
   await requireAdmin(request, env);
   const result = await dbFor(env).prepare(
-    "SELECT id, name, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at DESC LIMIT 100"
-  ).bind().all();
+    "SELECT id, name, created_at, last_seen_at, revoked_at FROM devices ORDER BY created_at DESC LIMIT ?"
+  ).bind(limitFrom(new URL(request.url), 100)).all();
   return json(request, env, requestId, { ok: true, devices: result.results || [] });
 }
 
 async function listAudit(request, env, requestId) {
   await requireAdmin(request, env);
   const result = await dbFor(env).prepare(
-    "SELECT id, actor_type, actor_id, action, target_type, target_id, details_json, created_at FROM audit_events ORDER BY created_at DESC LIMIT 100"
-  ).bind().all();
+    "SELECT id, actor_type, actor_id, action, target_type, target_id, details_json, created_at FROM audit_events ORDER BY created_at DESC LIMIT ?"
+  ).bind(limitFrom(new URL(request.url), 100)).all();
   return json(request, env, requestId, { ok: true, events: result.results || [] });
+}
+
+async function listSyncRuns(request, env, requestId, url, deviceId = null) {
+  if (deviceId === null) await requireAdmin(request, env);
+  const db = dbFor(env);
+  const limit = limitFrom(url, 50);
+  const result = deviceId === null
+    ? await db.prepare(
+      "SELECT id, device_id, status, started_at, finished_at, client_version, error_code, created_at FROM sync_runs ORDER BY started_at DESC LIMIT ?"
+    ).bind(limit).all()
+    : await db.prepare(
+      "SELECT id, status, started_at, finished_at, client_version, error_code, created_at FROM sync_runs WHERE device_id = ? ORDER BY started_at DESC LIMIT ?"
+    ).bind(deviceId, limit).all();
+  return json(request, env, requestId, { ok: true, syncRuns: result.results || [] });
+}
+
+async function startSyncRun(request, env, requestId) {
+  const db = dbFor(env);
+  const device = await requireDevice(request, env);
+  const body = await readJson(request);
+  const clientVersion = body.clientVersion === undefined ? null : body.clientVersion;
+  if (clientVersion !== null && (typeof clientVersion !== "string" || !/^[A-Za-z0-9._+-]{1,40}$/.test(clientVersion))) {
+    throw new HttpError(400, "invalid_client_version", "clientVersion must be 1 to 40 safe version characters.");
+  }
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await db.prepare(
+    "INSERT INTO sync_runs (id, device_id, status, started_at, finished_at, client_version, error_code, created_at, updated_at) VALUES (?, ?, 'running', ?, NULL, ?, NULL, ?, ?)"
+  ).bind(id, device.id, now, clientVersion, now, now).run();
+  await audit(db, "device", device.id, "sync.started", "sync_run", id, { clientVersion });
+  return json(request, env, requestId, {
+    ok: true,
+    syncRun: { id, status: "running", startedAt: now, clientVersion },
+  }, 201);
+}
+
+async function finishSyncRun(request, env, requestId, runId) {
+  const db = dbFor(env);
+  const device = await requireDevice(request, env);
+  const body = await readJson(request);
+  const status = body.status;
+  if (!["success", "failed", "cancelled"].includes(status)) {
+    throw new HttpError(400, "invalid_sync_status", "status must be success, failed, or cancelled.");
+  }
+  const errorCode = body.errorCode === undefined ? null : body.errorCode;
+  if (errorCode !== null && (typeof errorCode !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(errorCode))) {
+    throw new HttpError(400, "invalid_error_code", "errorCode must be a short lowercase machine-readable code.");
+  }
+  if (status !== "failed" && errorCode !== null) {
+    throw new HttpError(400, "unexpected_error_code", "errorCode is only accepted when status is failed.");
+  }
+
+  const now = new Date().toISOString();
+  const result = await db.prepare(
+    "UPDATE sync_runs SET status = ?, finished_at = ?, error_code = ?, updated_at = ? WHERE id = ? AND device_id = ? AND status = 'running'"
+  ).bind(status, now, errorCode, now, runId, device.id).run();
+  if (!result.meta || result.meta.changes !== 1) {
+    const existing = await db.prepare("SELECT id, status FROM sync_runs WHERE id = ? AND device_id = ? LIMIT 1")
+      .bind(runId, device.id).first();
+    if (!existing) throw new HttpError(404, "sync_run_not_found", "The sync run does not exist for this device.");
+    throw new HttpError(409, "sync_run_already_finished", "The sync run is already finished.");
+  }
+  await audit(db, "device", device.id, "sync.finished", "sync_run", runId, { status, errorCode });
+  return json(request, env, requestId, { ok: true, syncRun: { id: runId, status, finishedAt: now, errorCode } });
 }
 
 async function revokeDevice(request, env, requestId, id) {
@@ -217,26 +371,50 @@ export async function handleRequest(request, env) {
       return new Response(null, { status: 204, headers: responseHeaders(request, env, requestId) });
     }
     const path = new URL(request.url).pathname;
-    if (request.method === "GET" && path === "/healthz") {
+    const method = request.method;
+
+    if (method === "GET" && path === "/healthz") {
       return json(request, env, requestId, { ok: true, service: "wechat-cloud", version: VERSION });
     }
-    if (request.method === "GET" && path === "/v1/meta") {
+    if (method === "GET" && path === "/v1/meta") {
       return json(request, env, requestId, {
         ok: true, apiVersion: "v1", service: "wechat-cloud", version: VERSION,
-        features: ["device-enrollment", "device-management", "audit-events"],
+        features: ["one-time-device-pairing", "device-management", "sync-metadata", "audit-events"],
       });
     }
-    if (request.method === "POST" && path === "/v1/devices/enroll") return await enroll(request, env, requestId);
-    if (path === "/v1/devices/me" && ["GET", "DELETE"].includes(request.method)) {
-      return await deviceSelf(request, env, requestId, request.method);
+    if (method === "POST" && path === "/v1/devices/pair") return await pairDevice(request, env, requestId);
+    if (path === "/v1/devices/me" && ["GET", "DELETE"].includes(method)) {
+      return await deviceSelf(request, env, requestId, method);
     }
-    if (request.method === "POST" && path === "/v1/devices/me/ping") {
+    if (method === "POST" && path === "/v1/devices/me/ping") {
       return await deviceSelf(request, env, requestId, "POST");
     }
-    if (request.method === "GET" && path === "/v1/admin/devices") return await listDevices(request, env, requestId);
-    if (request.method === "GET" && path === "/v1/admin/audit") return await listAudit(request, env, requestId);
-    const match = /^\/v1\/admin\/devices\/([0-9a-f-]{36})\/revoke$/i.exec(path);
-    if (request.method === "POST" && match) return await revokeDevice(request, env, requestId, match[1]);
+    if (path === "/v1/devices/me/sync-runs" && method === "POST") return await startSyncRun(request, env, requestId);
+    if (path === "/v1/devices/me/sync-runs" && method === "GET") {
+      const device = await requireDevice(request, env);
+      return await listSyncRuns(request, env, requestId, new URL(request.url), device.id);
+    }
+    const finishMatch = /^\/v1\/devices\/me\/sync-runs\/([0-9a-f-]{36})$/i.exec(path);
+    if (finishMatch && method === "PATCH") return await finishSyncRun(request, env, requestId, finishMatch[1]);
+
+    if (method === "POST" && path === "/v1/admin/pairing-codes") return await createPairingCode(request, env, requestId);
+    if (method === "GET" && path === "/v1/admin/pairing-codes") {
+      return await listPairingCodes(request, env, requestId, new URL(request.url));
+    }
+    const revokePairingMatch = /^\/v1\/admin\/pairing-codes\/([0-9a-f-]{36})\/revoke$/i.exec(path);
+    if (revokePairingMatch && method === "POST") {
+      return await revokePairingCode(request, env, requestId, revokePairingMatch[1]);
+    }
+    if (method === "GET" && path === "/v1/admin/devices") return await listDevices(request, env, requestId);
+    if (method === "GET" && path === "/v1/admin/audit") return await listAudit(request, env, requestId);
+    if (method === "GET" && path === "/v1/admin/sync-runs") {
+      return await listSyncRuns(request, env, requestId, new URL(request.url));
+    }
+    const revokeDeviceMatch = /^\/v1\/admin\/devices\/([0-9a-f-]{36})\/revoke$/i.exec(path);
+    if (revokeDeviceMatch && method === "POST") {
+      return await revokeDevice(request, env, requestId, revokeDeviceMatch[1]);
+    }
+
     throw new HttpError(404, "not_found", "The requested endpoint does not exist.");
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 500;
