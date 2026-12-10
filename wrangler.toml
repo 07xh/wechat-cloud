@@ -1,0 +1,20 @@
+name = "wechat-cloud"
+main = "src/index.js"
+compatibility_date = "2026-12-10"
+workers_dev = true
+
+[vars]
+ENVIRONMENT = "local"
+CORS_ORIGINS = ""
+
+[env.dev]
+name = "wechat-cloud-dev"
+workers_dev = true
+
+[env.dev.vars]
+ENVIRONMENT = "development"
+CORS_ORIGINS = ""
+
+# D1 is intentionally not bound until the isolated test database is created.
+# Add [[env.dev.d1_databases]] with binding = "DB", database_name = "wechat-cloud-dev",
+# and the real database_id before deploying device-management endpoints.
