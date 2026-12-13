@@ -1,3 +1,4 @@
+import { AttachmentError, attachmentRoute, expireAttachments } from "./attachments.js";
 import { ControlError, listControls, saveControl, pollControl, reportControl } from "./control.js";
 
 const encoder = new TextEncoder();
@@ -397,6 +398,19 @@ export async function handleRequest(request, env) {
     const path = new URL(request.url).pathname;
     const method = request.method;
 
+    if (path === "/v1/attachments" || path.startsWith("/v1/attachments/")) {
+      const result = await attachmentRoute(request, env, { bearer, constantTimeEqual, dbFor, requireDevice });
+      if (result.body) {
+        const headers = responseHeaders(request, env, requestId);
+        headers["Content-Type"] = "application/pdf";
+        headers["Content-Length"] = String(result.size);
+        if (result.sha256) headers["X-Attachment-SHA256"] = result.sha256;
+        headers["Content-Disposition"] = 'attachment; filename="attachment.pdf"';
+        return new Response(result.body, { headers });
+      }
+      return json(request, env, requestId, result.payload, result.status);
+    }
+
     if (method === "GET" && path === "/healthz") {
       return json(request, env, requestId, { ok: true, service: "wechat-cloud", version: VERSION });
     }
@@ -468,7 +482,7 @@ export async function handleRequest(request, env) {
 
     throw new HttpError(404, "not_found", "The requested endpoint does not exist.");
   } catch (error) {
-    const knownError = error instanceof HttpError || error instanceof ControlError;
+    const knownError = error instanceof HttpError || error instanceof ControlError || error instanceof AttachmentError;
     const status = knownError ? error.status : 500;
     const code = knownError ? error.code : "internal_error";
     const message = knownError ? error.message : "The request could not be completed.";
@@ -476,4 +490,4 @@ export async function handleRequest(request, env) {
   }
 }
 
-export default { fetch: handleRequest };
+export default { fetch: handleRequest, scheduled(_controller, env, ctx) { ctx.waitUntil(expireAttachments(env)); } };

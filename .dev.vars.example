@@ -1,2 +1,7 @@
 # Local-only example. Never put real credentials in Git.
 ADMIN_API_TOKEN=replace-with-a-random-secret-at-least-32-bytes
+# Keep off unless testing with an explicitly bound private R2 bucket.
+ATTACHMENTS_ENABLED=false
+# JSON map: enrolled device ID -> approved group fingerprints. Empty denies all uploads.
+ATTACHMENTS_ALLOWED_GROUPS={}
+# ATTACHMENTS_DOT_TOKEN is a different random secret. Do not reuse an admin or device token.
