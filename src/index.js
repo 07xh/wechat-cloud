@@ -399,6 +399,12 @@ export async function handleRequest(request, env) {
     const path = new URL(request.url).pathname;
     const method = request.method;
 
+    if ((method === "GET" || method === "HEAD") && path === "/") {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "/resources", "Cache-Control": "no-store" },
+      });
+    }
     if (method === "GET" && ["/resources", "/resources/"].includes(path)) return resourcePage();
     if (method === "GET" && path === "/v1/resources") {
       return json(request, env, requestId, await listResources(request, env, { bearer, constantTimeEqual, dbFor }));

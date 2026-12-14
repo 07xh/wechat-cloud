@@ -158,3 +158,14 @@ test("resource folder inventory uses only the preview credential and redacts pri
   assert.equal(expired.resources.find(x=>x.id===p.id).available,false);
   assert.equal(s.prepare("SELECT status FROM wechat_attachments WHERE id=?").get(p.id).status,"pending");
 });
+
+test("bare Worker domain opens the resource folder without carrying query values", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    const r = await handleRequest(new Request("https://example.test/?no=forward", { method }), {});
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), "/resources");
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+  const post = await handleRequest(new Request("https://example.test/", { method:"POST" }), {});
+  assert.equal(post.status, 404);
+});
