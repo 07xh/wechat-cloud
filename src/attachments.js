@@ -9,7 +9,7 @@ const TASK_LEASE = 300;
 const now = () => Math.floor(Date.now() / 1000);
 const hex = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), x => x.toString(16).padStart(2, "0")).join("");
 const str = new TextEncoder();
-const validPreviewToken = (env, deps, token) => !!env.ATTACHMENTS_PREVIEW_TOKEN &&
+export const validPreviewToken = (env, deps, token) => !!env.ATTACHMENTS_PREVIEW_TOKEN &&
   !deps.constantTimeEqual(env.ATTACHMENTS_PREVIEW_TOKEN, env.ATTACHMENTS_DOT_TOKEN ?? "") &&
   deps.constantTimeEqual(token, env.ATTACHMENTS_PREVIEW_TOKEN);
 const info = (r) => ({ id:r.id, status:r.status, marker:r.marker, projectId:r.ticktick_project_id,

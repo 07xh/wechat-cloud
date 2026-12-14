@@ -1,3 +1,4 @@
+import { resourcePage, listResources } from "./resources.js";
 import { AttachmentError, attachmentRoute, expireAttachments } from "./attachments.js";
 import { ControlError, listControls, saveControl, pollControl, reportControl } from "./control.js";
 
@@ -397,6 +398,11 @@ export async function handleRequest(request, env) {
     }
     const path = new URL(request.url).pathname;
     const method = request.method;
+
+    if (method === "GET" && ["/resources", "/resources/"].includes(path)) return resourcePage();
+    if (method === "GET" && path === "/v1/resources") {
+      return json(request, env, requestId, await listResources(request, env, { bearer, constantTimeEqual, dbFor }));
+    }
 
     if (path === "/v1/attachments" || path.startsWith("/v1/attachments/")) {
       const result = await attachmentRoute(request, env, { bearer, constantTimeEqual, dbFor, requireDevice });

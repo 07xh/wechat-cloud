@@ -128,3 +128,33 @@ test("upload receipt binds SHA and size; duplicate needs a matching stored objec
   const missing=await json(await put(env),200);
   assert.equal(missing.stored,false);
 });
+
+test("resource folder shell has no private data and forbids framing or third-party scripts",async()=>{
+  const response=await handleRequest(new Request("https://example.test/resources"),{});
+  assert.equal(response.status,200);
+  assert.match(response.headers.get("content-type"),/^text\/html/);
+  assert.equal(response.headers.get("cache-control"),"no-store");
+  assert.match(response.headers.get("content-security-policy"),/frame-ancestors 'none'/);
+  assert.match(await response.text(),/资源夹/);
+});
+
+test("resource folder inventory uses only the preview credential and redacts private identifiers",async()=>{
+  const {env,s}=await fixture();
+  env.ATTACHMENTS_PREVIEW_TOKEN="r".repeat(40);
+  const p=await json(await put(env),201);
+  const q=await json(await put(env,{message:"another"}),201);
+  s.prepare("UPDATE wechat_attachments SET status='cleaned' WHERE id=?").run(q.id);
+  const inventory=(token, suffix="")=>handleRequest(new Request("https://example.test/v1/resources"+suffix,
+    {headers:token?{Authorization:"Bearer "+token}:{}}),env);
+  for(const token of [undefined,uploadToken,dotToken]) assert.equal((await inventory(token)).status,401);
+  const data=await json(await inventory(env.ATTACHMENTS_PREVIEW_TOKEN),200);
+  assert.equal(data.resources.length,2);
+  const pending=data.resources.find(x=>x.id===p.id), done=data.resources.find(x=>x.id===q.id);
+  assert.deepEqual(Object.keys(pending).sort(),["available","expiresAt","id","receivedAt","size","status"]);
+  assert.equal(pending.available,true);
+  assert.equal(done.available,false);
+  s.prepare("UPDATE wechat_attachments SET expires_at=0 WHERE id=?").run(p.id);
+  const expired=await json(await inventory(env.ATTACHMENTS_PREVIEW_TOKEN),200);
+  assert.equal(expired.resources.find(x=>x.id===p.id).available,false);
+  assert.equal(s.prepare("SELECT status FROM wechat_attachments WHERE id=?").get(p.id).status,"pending");
+});
