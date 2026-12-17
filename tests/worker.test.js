@@ -87,7 +87,9 @@ class FakeDB {
               if (!device || device.revoked_at) return { meta: { changes: 0 } };
               const existing = db.controls.get(deviceId);
               if (existing) {
-                if (existing.groups_json !== groups_json) {
+                const pairs = (json) => JSON.parse(json).map(({ key, label }) => [key, label])
+                  .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+                if (JSON.stringify(pairs(existing.groups_json)) !== JSON.stringify(pairs(groups_json))) {
                   existing.revision += 1;
                 }
                 existing.groups_json = groups_json;
@@ -109,9 +111,12 @@ class FakeDB {
               return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE device_controls SET policy_json")) {
-              const [policy_json, deviceId, revision, groups_json] = values;
+              const [policy_json, deviceId, revision, groups_json, requestedRun, claimedRun] = values;
               const row = db.controls.get(deviceId);
-              if (!row || row.revision !== revision || row.groups_json !== groups_json) return { meta: { changes: 0 } };
+              if (!row || row.revision !== revision || row.groups_json !== groups_json ||
+                  (requestedRun !== undefined && (row.requested_run !== requestedRun || row.claimed_run !== claimedRun))) {
+                return { meta: { changes: 0 } };
+              }
               row.policy_json = policy_json;
               row.revision += 1;
               if (sql.includes("claimed_run = requested_run")) {
@@ -187,10 +192,15 @@ class FakeDB {
               return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE devices SET last_seen_at")) {
-              const [last_seen_at, id] = values;
+              const [last_seen_at, id, cutoff] = values;
               const row = db.devices.get(id);
-              if (row) row.last_seen_at = last_seen_at;
-              return { meta: { changes: row ? 1 : 0 } };
+              if (!row || row.revoked_at !== null) return { meta: { changes: 0 } };
+              const previous = Date.parse(row.last_seen_at);
+              if (Number.isFinite(previous) && (sql.includes(" <= ") ? previous > Date.parse(cutoff) : previous >= Date.parse(cutoff))) {
+                return { meta: { changes: 0 } };
+              }
+              row.last_seen_at = last_seen_at;
+              return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE devices SET revoked_at")) {
               const [revoked_at, id] = values;

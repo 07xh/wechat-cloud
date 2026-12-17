@@ -170,17 +170,27 @@ function shouldTouchLastSeen(lastSeenAt, nowMs, mode) {
 async function requireDevice(request, env, { touch = "throttled" } = {}) {
   const db = dbFor(env);
   const tokenHash = await sha256Hex(bearer(request));
-  const device = await db.prepare(
+  const findDevice = () => db.prepare(
     "SELECT id, name, created_at, last_seen_at, revoked_at FROM devices WHERE token_hash = ? AND revoked_at IS NULL LIMIT 1"
   ).bind(tokenHash).first();
-  if (!device) throw new HttpError(401, "device_unauthorized", "The device credential is invalid or revoked.");
+  const unauthorized = () => new HttpError(401, "device_unauthorized", "The device credential is invalid or revoked.");
+  const device = await findDevice();
+  if (!device) throw unauthorized();
   const nowMs = Date.now();
-  if (shouldTouchLastSeen(device.last_seen_at, nowMs, touch)) {
-    const now = new Date(nowMs).toISOString();
-    await db.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").bind(now, device.id).run();
-    device.last_seen_at = now;
-  }
-  return device;
+  if (!shouldTouchLastSeen(device.last_seen_at, nowMs, touch)) return device;
+
+  const now = new Date(nowMs).toISOString();
+  const cutoff = touch === "always" ? now : new Date(nowMs - LAST_SEEN_TOUCH_MS).toISOString();
+  const result = await db.prepare(
+    "UPDATE devices SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL " +
+    "AND (last_seen_at IS NULL OR julianday(last_seen_at) IS NULL OR " +
+    (touch === "always" ? "julianday(last_seen_at) < julianday(?))" : "julianday(last_seen_at) <= julianday(?))")
+  ).bind(now, device.id, cutoff).run();
+  if ((result?.meta?.changes ?? 0) === 1) return { ...device, last_seen_at: now };
+  // Another request may have refreshed this timestamp while ours was queued.
+  const current = await findDevice();
+  if (!current) throw unauthorized();
+  return current;
 }
 
 async function createPairingCode(request, env, requestId) {
