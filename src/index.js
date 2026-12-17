@@ -5,6 +5,7 @@ const MAX_JSON_BYTES = 8 * 1024;
 const VERSION = "0.3.0";
 const DEFAULT_PAIRING_MINUTES = 10;
 const MAX_PAIRING_MINUTES = 30;
+const LAST_SEEN_TOUCH_MS = 5 * 60_000;
 
 class HttpError extends Error {
   constructor(status, code, message) {
@@ -77,7 +78,7 @@ export async function sha256Hex(value) {
 function base64url(bytes) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function randomSecret() {
@@ -159,15 +160,26 @@ async function requireAdmin(request, env) {
   }
 }
 
-async function requireDevice(request, env) {
+function shouldTouchLastSeen(lastSeenAt, nowMs, mode) {
+  if (mode === "never") return false;
+  if (mode === "always" || !lastSeenAt) return true;
+  const parsed = Date.parse(lastSeenAt);
+  return !Number.isFinite(parsed) || nowMs - parsed >= LAST_SEEN_TOUCH_MS;
+}
+
+async function requireDevice(request, env, { touch = "throttled" } = {}) {
   const db = dbFor(env);
   const tokenHash = await sha256Hex(bearer(request));
   const device = await db.prepare(
     "SELECT id, name, created_at, last_seen_at, revoked_at FROM devices WHERE token_hash = ? AND revoked_at IS NULL LIMIT 1"
   ).bind(tokenHash).first();
   if (!device) throw new HttpError(401, "device_unauthorized", "The device credential is invalid or revoked.");
-  await db.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?")
-    .bind(new Date().toISOString(), device.id).run();
+  const nowMs = Date.now();
+  if (shouldTouchLastSeen(device.last_seen_at, nowMs, touch)) {
+    const now = new Date(nowMs).toISOString();
+    await db.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?").bind(now, device.id).run();
+    device.last_seen_at = now;
+  }
   return device;
 }
 
@@ -371,7 +383,8 @@ async function revokeDevice(request, env, requestId, id) {
 
 async function deviceSelf(request, env, requestId, method) {
   const db = dbFor(env);
-  const device = await requireDevice(request, env);
+  const touch = method === "POST" ? "always" : method === "DELETE" ? "never" : "throttled";
+  const device = await requireDevice(request, env, { touch });
   if (method === "DELETE") {
     const now = new Date().toISOString();
     await db.prepare("UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
@@ -431,6 +444,7 @@ export async function handleRequest(request, env) {
       const result = await saveControl(db, controlMatch[1], await readJson(request));
       await audit(db, "admin", "owner", result.action, "device", controlMatch[1], {
         revision: result.control.revision,
+        ...(result.clearedPendingRun ? { clearedPendingRun: true } : {}),
       });
       return json(request, env, requestId, { ok: true, control: result.control });
     }

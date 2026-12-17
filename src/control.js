@@ -125,7 +125,7 @@ function validateGroups(groups) {
         typeof row.label === "string" && row.label.length >= 1 && row.label.length <= 80 &&
         !hasControls(row.label)) ||
       !unique(groups.map((row) => row.key))) fail("invalid_groups");
-  return groups;
+  return [...groups].sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
 }
 
 function parseJson(value, fallback) {
@@ -223,13 +223,22 @@ export async function saveControl(db, id, input) {
   if (policy.disabledGroups.some((key) => !groups.has(key)) ||
       policy.senderRoles.some((item) => !groups.has(item.groupKey))) fail("invalid_groups", 409);
 
-  const result = await db.prepare(
-    "UPDATE device_controls SET policy_json = ?, revision = revision + 1, claimed_run = requested_run " +
-    "WHERE device_id = ? AND revision = ? AND groups_json = ?"
-  ).bind(JSON.stringify(policy), id, input.revision, row.groups_json).run();
+  const paused = !policy.enabled || [...groups].every((key) => policy.disabledGroups.includes(key));
+  const hadPendingRun = row.requested_run > row.claimed_run;
+  const sql = paused
+    ? "UPDATE device_controls SET policy_json = ?, revision = revision + 1, claimed_run = requested_run " +
+      "WHERE device_id = ? AND revision = ? AND groups_json = ?"
+    : "UPDATE device_controls SET policy_json = ?, revision = revision + 1 " +
+      "WHERE device_id = ? AND revision = ? AND groups_json = ?";
+
+  const result = await db.prepare(sql).bind(JSON.stringify(policy), id, input.revision, row.groups_json).run();
   if (!changed(result)) fail("policy_changed", 409);
   const current = await readControl(db, id);
-  return { control: ownerView(current), action: "control.policy_updated" };
+  return {
+    control: ownerView(current),
+    action: "control.policy_updated",
+    clearedPendingRun: paused && hadPendingRun,
+  };
 }
 
 export async function pollControl(db, device, groups, now = new Date().toISOString()) {
@@ -238,7 +247,11 @@ export async function pollControl(db, device, groups, now = new Date().toISOStri
     "INSERT INTO device_controls " +
     "(device_id, revision, policy_json, groups_json, requested_run, claimed_run, applied_revision, device_state, last_contact_at, last_run_json, group_metrics_json) " +
     "SELECT id, 1, ?, ?, 0, 0, 0, NULL, ?, NULL, '{}' FROM devices WHERE id = ? AND revoked_at IS NULL " +
-    "ON CONFLICT(device_id) DO UPDATE SET groups_json = excluded.groups_json, last_contact_at = excluded.last_contact_at"
+    "ON CONFLICT(device_id) DO UPDATE SET " +
+    "revision = CASE WHEN device_controls.groups_json != excluded.groups_json " +
+    "THEN device_controls.revision + 1 ELSE device_controls.revision END, " +
+    "groups_json = excluded.groups_json, " +
+    "last_contact_at = excluded.last_contact_at"
   ).bind(JSON.stringify(initialPolicy), roster, now, device.id).run();
 
   const row = await readControl(db, device.id);

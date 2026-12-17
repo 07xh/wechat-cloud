@@ -7,7 +7,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test",
-    "check": "node --check src/index.js && node --check tests/worker.test.js",
+    "check": "node --check src/index.js && node --check src/control.js && node --check tests/worker.test.js",
     "dev": "npx --yes wrangler@4 dev --env dev",
     "deploy:dev": "npx --yes wrangler@4 deploy --env dev"
   }
