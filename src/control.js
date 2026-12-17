@@ -125,7 +125,7 @@ function validateGroups(groups) {
         typeof row.label === "string" && row.label.length >= 1 && row.label.length <= 80 &&
         !hasControls(row.label)) ||
       !unique(groups.map((row) => row.key))) fail("invalid_groups");
-  return groups;
+  return groups.map(({ key, label }) => ({ key, label })).sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
 }
 
 function parseJson(value, fallback) {
@@ -223,13 +223,37 @@ export async function saveControl(db, id, input) {
   if (policy.disabledGroups.some((key) => !groups.has(key)) ||
       policy.senderRoles.some((item) => !groups.has(item.groupKey))) fail("invalid_groups", 409);
 
-  const result = await db.prepare(
-    "UPDATE device_controls SET policy_json = ?, revision = revision + 1, claimed_run = requested_run " +
-    "WHERE device_id = ? AND revision = ? AND groups_json = ?"
-  ).bind(JSON.stringify(policy), id, input.revision, row.groups_json).run();
-  if (!changed(result)) fail("policy_changed", 409);
+  const paused = !policy.enabled || [...groups].every((key) => policy.disabledGroups.includes(key));
+  const policyJson = JSON.stringify(policy);
+  const baseSql = "UPDATE device_controls SET policy_json = ?, revision = revision + 1";
+  const where = " WHERE device_id = ? AND revision = ? AND groups_json = ?";
+  let clearedPendingRun = false;
+  if (!paused) {
+    const result = await db.prepare(baseSql + where)
+      .bind(policyJson, id, input.revision, row.groups_json).run();
+    if (!changed(result)) fail("policy_changed", 409);
+  } else {
+    let snapshot = row;
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      // Compare counters in the same statement that clears them. A run request
+      // and a device claim can change counters without changing revision.
+      const result = await db.prepare(baseSql + ", claimed_run = requested_run" + where +
+        " AND requested_run = ? AND claimed_run = ?")
+        .bind(policyJson, id, input.revision, row.groups_json, snapshot.requested_run, snapshot.claimed_run).run();
+      if (changed(result)) {
+        clearedPendingRun = snapshot.requested_run > snapshot.claimed_run;
+        break;
+      }
+      if (attempt === maxAttempts - 1) fail("policy_changed", 409);
+      snapshot = await readControl(db, id);
+      if (!snapshot || snapshot.revision !== input.revision || snapshot.groups_json !== row.groups_json) {
+        fail("policy_changed", 409);
+      }
+    }
+  }
   const current = await readControl(db, id);
-  return { control: ownerView(current), action: "control.policy_updated" };
+  return { control: ownerView(current), action: "control.policy_updated", clearedPendingRun };
 }
 
 export async function pollControl(db, device, groups, now = new Date().toISOString()) {
@@ -238,7 +262,21 @@ export async function pollControl(db, device, groups, now = new Date().toISOStri
     "INSERT INTO device_controls " +
     "(device_id, revision, policy_json, groups_json, requested_run, claimed_run, applied_revision, device_state, last_contact_at, last_run_json, group_metrics_json) " +
     "SELECT id, 1, ?, ?, 0, 0, 0, NULL, ?, NULL, '{}' FROM devices WHERE id = ? AND revoked_at IS NULL " +
-    "ON CONFLICT(device_id) DO UPDATE SET groups_json = excluded.groups_json, last_contact_at = excluded.last_contact_at"
+    "ON CONFLICT(device_id) DO UPDATE SET " +
+    // Older rows were not canonicalized. Compare their key/label pairs only
+    // when the encoded rosters differ, then rewrite the old encoding in place.
+    "revision = CASE " +
+    "WHEN device_controls.groups_json = excluded.groups_json THEN device_controls.revision " +
+    "WHEN json_valid(device_controls.groups_json) = 0 THEN device_controls.revision + 1 " +
+    "WHEN json_type(device_controls.groups_json) != 'array' " +
+    "OR json_array_length(device_controls.groups_json) != json_array_length(excluded.groups_json) " +
+    "OR EXISTS (SELECT 1 FROM json_each(excluded.groups_json) AS fresh " +
+    "WHERE NOT EXISTS (SELECT 1 FROM json_each(device_controls.groups_json) AS old " +
+    "WHERE json_extract(device_controls.groups_json, old.fullkey || '.key') = json_extract(fresh.value, '$.key') " +
+    "AND json_extract(device_controls.groups_json, old.fullkey || '.label') = json_extract(fresh.value, '$.label'))) " +
+    "THEN device_controls.revision + 1 ELSE device_controls.revision END, " +
+    "groups_json = excluded.groups_json, " +
+    "last_contact_at = excluded.last_contact_at"
   ).bind(JSON.stringify(initialPolicy), roster, now, device.id).run();
 
   const row = await readControl(db, device.id);

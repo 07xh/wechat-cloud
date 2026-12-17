@@ -87,6 +87,11 @@ class FakeDB {
               if (!device || device.revoked_at) return { meta: { changes: 0 } };
               const existing = db.controls.get(deviceId);
               if (existing) {
+                const pairs = (json) => JSON.parse(json).map(({ key, label }) => [key, label])
+                  .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+                if (JSON.stringify(pairs(existing.groups_json)) !== JSON.stringify(pairs(groups_json))) {
+                  existing.revision += 1;
+                }
                 existing.groups_json = groups_json;
                 existing.last_contact_at = last_contact_at;
               } else {
@@ -106,12 +111,17 @@ class FakeDB {
               return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE device_controls SET policy_json")) {
-              const [policy_json, deviceId, revision, groups_json] = values;
+              const [policy_json, deviceId, revision, groups_json, requestedRun, claimedRun] = values;
               const row = db.controls.get(deviceId);
-              if (!row || row.revision !== revision || row.groups_json !== groups_json) return { meta: { changes: 0 } };
+              if (!row || row.revision !== revision || row.groups_json !== groups_json ||
+                  (requestedRun !== undefined && (row.requested_run !== requestedRun || row.claimed_run !== claimedRun))) {
+                return { meta: { changes: 0 } };
+              }
               row.policy_json = policy_json;
               row.revision += 1;
-              row.claimed_run = row.requested_run;
+              if (sql.includes("claimed_run = requested_run")) {
+                row.claimed_run = row.requested_run;
+              }
               return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE device_controls SET applied_revision")) {
@@ -182,10 +192,15 @@ class FakeDB {
               return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE devices SET last_seen_at")) {
-              const [last_seen_at, id] = values;
+              const [last_seen_at, id, cutoff] = values;
               const row = db.devices.get(id);
-              if (row) row.last_seen_at = last_seen_at;
-              return { meta: { changes: row ? 1 : 0 } };
+              if (!row || row.revoked_at !== null) return { meta: { changes: 0 } };
+              const previous = Date.parse(row.last_seen_at);
+              if (Number.isFinite(previous) && (sql.includes(" <= ") ? previous > Date.parse(cutoff) : previous >= Date.parse(cutoff))) {
+                return { meta: { changes: 0 } };
+              }
+              row.last_seen_at = last_seen_at;
+              return { meta: { changes: 1 } };
             }
             if (sql.includes("UPDATE devices SET revoked_at")) {
               const [revoked_at, id] = values;
@@ -527,6 +542,93 @@ test("control API rejects unapproved groups, stale revisions, and content fields
     body: JSON.stringify({ revision: poll.body.revision + 1, run: true }),
   }, env);
   assert.equal(stale.response.status, 409);
+});
+
+test("group roster changes bump revision, while reordered identical rosters do not", async () => {
+  const env = makeEnv();
+  const code = await createPairing(env);
+  const paired = await pair(env, code.body.pairingCode);
+  const headers = { Authorization: "Bearer " + paired.body.deviceToken, "Content-Type": "application/json" };
+  const keyA = "A".repeat(43);
+  const keyB = "B".repeat(43);
+
+  const first = await call("/v1/devices/me/control", {
+    method: "POST", headers,
+    body: JSON.stringify({ op: "poll", groups: [{ key: keyB, label: "群B" }, { key: keyA, label: "群A" }] }),
+  }, env);
+  assert.equal(first.body.revision, 1);
+
+  const reordered = await call("/v1/devices/me/control", {
+    method: "POST", headers,
+    body: JSON.stringify({ op: "poll", groups: [{ key: keyA, label: "群A" }, { key: keyB, label: "群B" }] }),
+  }, env);
+  assert.equal(reordered.body.revision, 1);
+
+  const renamed = await call("/v1/devices/me/control", {
+    method: "POST", headers,
+    body: JSON.stringify({ op: "poll", groups: [{ key: keyA, label: "群A-改名" }, { key: keyB, label: "群B" }] }),
+  }, env);
+  assert.equal(renamed.body.revision, 2);
+});
+
+test("policy update preserves pending run when active and clears it when paused", async () => {
+  const env = makeEnv();
+  const code = await createPairing(env);
+  const paired = await pair(env, code.body.pairingCode);
+  const id = paired.body.device.id;
+  const groupKey = "P".repeat(43);
+  const devHeaders = { Authorization: "Bearer " + paired.body.deviceToken, "Content-Type": "application/json" };
+  const admHeaders = { ...adminHeaders(env), "Content-Type": "application/json" };
+
+  const poll = await call("/v1/devices/me/control", {
+    method: "POST", headers: devHeaders,
+    body: JSON.stringify({ op: "poll", groups: [{ key: groupKey, label: "课程群" }] }),
+  }, env);
+  await call(`/v1/admin/devices/${id}/control`, {
+    method: "PATCH", headers: admHeaders,
+    body: JSON.stringify({ revision: 1, run: true }),
+  }, env);
+
+  const updatedActive = await call(`/v1/admin/devices/${id}/control`, {
+    method: "PATCH", headers: admHeaders,
+    body: JSON.stringify({ revision: 1, policy: { ...poll.body.policy, interval: 30 } }),
+  }, env);
+  assert.equal(updatedActive.response.status, 200);
+  assert.equal(updatedActive.body.control.revision, 2);
+  assert.equal(updatedActive.body.control.waitingForRun, true);
+
+  const updatedPaused = await call(`/v1/admin/devices/${id}/control`, {
+    method: "PATCH", headers: admHeaders,
+    body: JSON.stringify({ revision: 2, policy: { ...updatedActive.body.control.policy, enabled: false } }),
+  }, env);
+  assert.equal(updatedPaused.response.status, 200);
+  assert.equal(updatedPaused.body.control.revision, 3);
+  assert.equal(updatedPaused.body.control.waitingForRun, false);
+});
+
+test("device last_seen_at writes are throttled except on explicit ping", async () => {
+  const env = makeEnv();
+  const code = await createPairing(env);
+  const paired = await pair(env, code.body.pairingCode);
+  const token = paired.body.deviceToken;
+  const device = env.DB.devices.get(paired.body.device.id);
+
+  const recentSeen = new Date(Date.now() - 10_000).toISOString();
+  device.last_seen_at = recentSeen;
+  await call("/v1/devices/me", { headers: { Authorization: "Bearer " + token } }, env);
+  assert.equal(device.last_seen_at, recentSeen);
+
+  await call("/v1/devices/me/ping", { method: "POST", headers: { Authorization: "Bearer " + token } }, env);
+  assert.notEqual(device.last_seen_at, recentSeen);
+
+  const staleSeen = "2026-01-01T00:00:00.000Z";
+  device.last_seen_at = staleSeen;
+  await call("/v1/devices/me", { headers: { Authorization: "Bearer " + token } }, env);
+  assert.notEqual(device.last_seen_at, staleSeen);
+
+  device.last_seen_at = staleSeen;
+  await call("/v1/devices/me", { method: "DELETE", headers: { Authorization: "Bearer " + token } }, env);
+  assert.equal(device.last_seen_at, staleSeen);
 });
 
 test("invalid input, legacy enrollment, and unknown routes fail closed", async () => {
